@@ -1,5 +1,9 @@
+import io
 import argparse
 import unittest
+from unittest import mock
+
+import paper
 from decimal import Decimal as D
 from paper import Experiment, book, fee
 
@@ -46,6 +50,17 @@ class Tests(unittest.TestCase):
 
     def test_rounding(self):
         self.assertEqual(fee(D('.5'), D('.07'), D('.01')), D('.02'))
+
+
+class ReadHostTests(unittest.TestCase):
+    def test_requests_are_gets_to_the_read_host(self):
+        with mock.patch('paper.urllib.request.urlopen') as urlopen:
+            urlopen.return_value.__enter__.return_value = io.StringIO('{"markets": []}')
+            self.assertEqual(paper.get('/markets', limit=1), {'markets': []})
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, 'https://external-api-read.kalshi.com/trade-api/v2/markets?limit=1')
+        self.assertEqual(request.get_method(), 'GET')
+
 
 if __name__ == '__main__':
     unittest.main()
