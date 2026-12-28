@@ -226,7 +226,7 @@ def main():
     diagnostic = sub.add_parser('quality', help='Inspect recording quality without a strategy')
     diagnostic.add_argument('--file', required=True)
     batch = sub.add_parser('batch', help='Record consecutive distinct markets, bounded by attempts and elapsed time')
-    batch.add_argument('--series', required=True)
+    batch.add_argument('--series', help='Series ticker (required for a new batch)')
     batch.add_argument('--sessions', type=int, default=3, help='Maximum attempted sessions, including timeouts/failures (default 3)')
     batch.add_argument('--max-minutes', type=float, default=60, help='Total batch time limit, including discovery and settlement waits')
     batch.add_argument('--session-max-minutes', type=float, default=25, help='Maximum recording time per contract')
@@ -234,6 +234,11 @@ def main():
     batch.add_argument('--interval', type=float, default=2)
     batch.add_argument('--retry-seconds', type=float, default=15, help='Discovery retry interval; errors use capped backoff')
     batch.add_argument('--directory', help='New batch directory; generated under recordings/ if omitted')
+    batch.add_argument('--on-clock-jump', choices=['stop', 'continue'], default='stop',
+                       help='stop: end the batch on suspend/clock change (default). continue: exclude the '
+                            'affected attempt and keep collecting; for unattended runs')
+    batch.add_argument('--resume', action='store_true',
+                       help='Continue an existing --directory with its stored settings; other batch flags are ignored')
     for name in ('run', 'replay', 'evaluate'):
         s = sub.add_parser(name)
         if name == 'evaluate':
@@ -261,9 +266,16 @@ def main():
             s.add_argument('--minutes', type=float, default=30)
     a = p.parse_args()
     if a.command == 'batch':
-        from batch import collect_batch
+        import signal
+        from batch import collect_batch, BatchComplete
+        def terminate(signum, frame):
+            # Service managers send SIGTERM; stop like Ctrl+C so the manifest is finalized.
+            raise KeyboardInterrupt()
+        signal.signal(signal.SIGTERM, terminate)
         try:
             collect_batch(a, get)
+        except BatchComplete as done:
+            print(f'BATCH {done}', flush=True)
         except (OSError, ValueError, KeyError, TypeError) as error:
             p.exit(2, f'Batch error: {error}\n')
         return

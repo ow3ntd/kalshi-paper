@@ -132,6 +132,10 @@ batch manifest to retain failed/missing attempts in the cohort:
 python3 paper.py evaluate --batch recordings/batch-01 --fee-coefficient 0.07 --fee-model direct
 ```
 
+For long, unattended collection on an always-on host, add `--on-clock-jump continue` and run
+it under a service manager with `--resume`; see [run unattended](docs/batch.md#4-run-unattended)
+and the files in `deploy/`.
+
 Here `direct` is an explicit account scenario; verify the applicable category and fee terms.
 Timeouts count as attempts. Sequential collection can miss windows while awaiting settlement.
 Batch manifests distinguish observed final payout from evaluation eligibility.
@@ -152,7 +156,8 @@ Legacy reports without provenance cannot use the comparison command.
 | Module | Responsibility |
 |---|---|
 | `collector.py` | Market selection, public snapshot recording, recovery, and quality diagnostics |
-| `batch.py` | Bounded sequential collection, discovery retries, fee evidence, and attempt manifests |
+| `batch.py` | Bounded sequential collection, discovery retries, fee evidence, attempt manifests, and resume |
+| `deploy/` | Start-or-resume wrapper plus systemd and launchd service definitions |
 | `lifecycle.py` | Trading eligibility and final-payout interpretation |
 | `portfolio.py` | Decimal cash, cost basis, inventory, realized/unrealized P&L, and settlement |
 | `research.py` | Replay validation, experiment fingerprints, and result comparison |
@@ -188,7 +193,8 @@ alone does not establish that those hosted jobs have passed; check the repositor
   inventory can still settle on an observed final payout. Reports identify affected sessions.
 - Legacy recordings without elapsed timestamps use wall time; mixed clock modes are rejected.
 - Single-market, long-YES strategy evaluation. Batch recording rolls between distinct contracts
-  sequentially; no concurrent collection, batch resume, portfolio resume, or WebSocket feed.
+  sequentially; batches can resume after a crash, but there is no concurrent collection,
+  portfolio resume, or WebSocket feed.
 - Open inventory can remain unresolved when a recording ends. Realized P&L alone is not total return.
 - No statistical evidence of an edge or live-money execution path is provided.
 

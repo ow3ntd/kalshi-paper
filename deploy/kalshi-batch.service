@@ -1,0 +1,25 @@
+# systemd unit for an always-on Linux host (cloud VM, Raspberry Pi).
+# Install: edit User, WorkingDirectory and BATCH_DIR, then
+#   sudo cp deploy/kalshi-batch.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now kalshi-batch
+# Logs: journalctl -u kalshi-batch -f
+[Unit]
+Description=Kalshi public-data batch recorder (paper research, no orders)
+Wants=network-online.target
+After=network-online.target time-sync.target
+
+[Service]
+Type=simple
+User=kalshi
+WorkingDirectory=/opt/kalshi-paper
+Environment=BATCH_DIR=recordings/live-kxbtc15m
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/kalshi-paper/deploy/run-batch.sh --series KXBTC15M --sessions 2000 --max-minutes 43200 --session-max-minutes 25 --min-remaining-seconds 300 --on-clock-jump continue
+# Crashes and reboots resume the same directory; a finished batch exits 0 and is not restarted.
+Restart=on-failure
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

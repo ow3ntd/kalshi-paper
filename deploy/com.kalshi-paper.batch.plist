@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd agent for a Mac that stays awake (desktop, or laptop on power with the lid open).
+     Edit the paths, then:
+       cp deploy/com.kalshi-paper.batch.plist ~/Library/LaunchAgents/
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kalshi-paper.batch.plist
+     Stop: launchctl bootout gui/$(id -u)/com.kalshi-paper.batch -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.kalshi-paper.batch</string>
+    <key>WorkingDirectory</key><string>/Users/YOU/kalshi-paper</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>BATCH_DIR</key><string>recordings/live-kxbtc15m</string>
+        <key>PYTHONUNBUFFERED</key><string>1</string>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/caffeinate</string><string>-is</string>
+        <string>/Users/YOU/kalshi-paper/deploy/run-batch.sh</string>
+        <string>--series</string><string>KXBTC15M</string>
+        <string>--sessions</string><string>2000</string>
+        <string>--max-minutes</string><string>43200</string>
+        <string>--on-clock-jump</string><string>continue</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <!-- Restart only after a crash; a finished batch exits 0 and stays stopped. -->
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>30</integer>
+    <key>StandardOutPath</key><string>/Users/YOU/kalshi-paper/reports/batch-service.log</string>
+    <key>StandardErrorPath</key><string>/Users/YOU/kalshi-paper/reports/batch-service.log</string>
+</dict>
+</plist>
