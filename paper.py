@@ -234,9 +234,19 @@ def main():
     batch.add_argument('--interval', type=float, default=2)
     batch.add_argument('--retry-seconds', type=float, default=15, help='Discovery retry interval; errors use capped backoff')
     batch.add_argument('--directory', help='New batch directory; generated under recordings/ if omitted')
-    for name in ('run', 'replay', 'evaluate'):
-        s = sub.add_parser(name)
-        if name == 'evaluate':
+    for name in ('run', 'replay', 'evaluate', 'signals'):
+        s = sub.add_parser(name, help='Measure price moves after each book lean against trading costs'
+                           if name == 'signals' else None)
+        if name == 'signals':
+            s.add_argument('--files', nargs='+', default=[], help='Recordings to pool')
+            s.add_argument('--batch', nargs='+', default=[], help='Stopped batch directories to pool')
+            s.add_argument('--horizons', nargs='+', type=float, default=[10, 30, 60, 120],
+                           help='Seconds held; settlement is always added')
+            s.add_argument('--thresholds', nargs='+', type=float, default=[.3, .6, .8],
+                           help='Minimum absolute lean, tested on both sides (replaces --threshold)')
+            s.add_argument('--min-markets', type=int, default=20, help='Distinct markets needed for a verdict (at least 10)')
+            s.add_argument('--synthetic', action='store_true', help='Label this as a mechanics demo')
+        elif name == 'evaluate':
             inputs = s.add_mutually_exclusive_group(required=True)
             inputs.add_argument('--files', nargs='+', help='Recordings to evaluate as a fixed cohort')
             inputs.add_argument('--batch', help='Stopped batch directory; includes every attempted session')
@@ -326,6 +336,35 @@ def main():
         p.error('Invalid threshold, slippage, or fee coefficient')
     if a.fee_model != 'legacy' and D(str(a.cash)) % BALANCE_PRECISION[a.fee_model]:
         p.error('Starting cash must align to the selected balance precision')
+    if a.command == 'signals':
+        from evaluation import save_report
+        from signals import signal_report, table
+        if not a.files and not a.batch:
+            p.error('Give --files, --batch, or both')
+        if not all(0 < h < float('inf') for h in a.horizons) or not all(0 < t <= 1 for t in a.thresholds):
+            p.error('horizons must be finite and positive; thresholds above 0 and at most 1')
+        if len(set(a.horizons)) < len(a.horizons) or len(set(a.thresholds)) < len(a.thresholds):
+            p.error('horizons and thresholds must not repeat')
+        if a.min_markets < 10:
+            p.error('min-markets must be at least 10')
+        try:
+            report_path = Path(a.report) if a.report else Path('reports')/f'signals-{uuid.uuid4().hex}.json'
+            if report_path.exists():
+                raise FileExistsError(f'Report already exists: {report_path}')
+            paths, contexts = list(a.files), []
+            if a.batch:
+                from batch import batch_inputs
+                for directory in a.batch:
+                    found, context = batch_inputs(directory)
+                    paths += found
+                    contexts.append(context)
+            result = signal_report(paths, a, contexts)
+            save_report(result, report_path)
+        except (OSError, ValueError, KeyError) as error:
+            p.exit(2, f'Signal test error: {error}\n')
+        print(table(result))
+        print('Signal report:', report_path)
+        return
     if a.command == 'evaluate':
         from evaluation import evaluate, save_report, overview
         try:
