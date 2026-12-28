@@ -17,7 +17,9 @@ from collector import collect, quality, selection_details
 from clocks import EventClock
 from fees import legacy_fee as fee, single_fill_fee, fee_parameters, BALANCE_PRECISION, inspect_fees
 
-BASE = 'https://external-api.kalshi.com/trade-api/v2'
+# Kalshi serves REST GETs from a dedicated read host. The write host (external-api.kalshi.com)
+# is reported to reject GETs from 2027-01-14; this program never writes, so it needs only this one.
+BASE = 'https://external-api-read.kalshi.com/trade-api/v2'
 D = Decimal
 
 def get(path, **params):
