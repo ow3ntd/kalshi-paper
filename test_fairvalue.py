@@ -1,4 +1,5 @@
 import argparse
+import io
 import json
 import math
 import random
@@ -8,7 +9,9 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
+import paper
 import spot
 from fairvalue import FairValue, compare, fair_value_report, overview, probability
 from signals import SETTLEMENT, signal_report
@@ -185,6 +188,22 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('too few markets', done.stdout)
         self.assertEqual(spot.recording_span(path), (OPEN+10000, OPEN+10900))
+
+
+class SpotCommandTests(unittest.TestCase):
+    def test_saves_prices_covering_the_recording(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            info = terms(80000.)
+            path, out = Path(tmp)/'m.jsonl', Path(tmp)/'spot.json'
+            path.write_text(json.dumps({'type': 'market', 'ticker': 'M', 'market': info})+'\n')
+            source = FakeTrades(OPEN-300, 4000)
+            fake = lambda path, _base, **params: source(path, **params)
+            command = ['paper.py', 'spot', '--files', str(path), '--out', str(out), '--lookback', '60']
+            with mock.patch('paper.get', fake), mock.patch('spot.PAUSE', 0), mock.patch('sys.argv', command), \
+                    mock.patch('sys.stdout', io.StringIO()):
+                paper.main()
+            series = spot.load([out])
+            self.assertEqual([(s.start, s.end) for s in series], [(OPEN-60, OPEN+905)])
 
 
 class RetestTests(unittest.TestCase):

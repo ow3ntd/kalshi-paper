@@ -350,17 +350,6 @@ def main():
                 print(m['ticker'], '|', m.get('title', ''), '| bid', m.get('yes_bid_dollars'), 'ask', m.get('yes_ask_dollars'))
         print('First page only. Use --series to narrow the selection.')
         return
-    if a.fee_model != 'legacy' and a.fee_quantum is not None:
-        p.error('fee-quantum applies only to the legacy model; direct/non-direct use fixed balance precision')
-    if a.fee_quantum is None:
-        a.fee_quantum = .01
-    for field in ('cash', 'hold', 'latency', 'max_gap', 'fee_quantum', 'max_spread'):
-        if not 0 < getattr(a, field) < float('inf'):
-            p.error(field+' must be finite and positive')
-    if not 0 <= a.threshold <= 1 or not 0 <= a.slippage < 1 or not 0 <= a.fee_coefficient < float('inf'):
-        p.error('Invalid threshold, slippage, or fee coefficient')
-    if a.fee_model != 'legacy' and D(str(a.cash)) % BALANCE_PRECISION[a.fee_model]:
-        p.error('Starting cash must align to the selected balance precision')
     if a.command in ('spot', 'signals', 'fairvalue') and not a.files and not a.batch:
         p.error('Give --files, --batch, or both')
     if a.command == 'spot':
@@ -378,6 +367,17 @@ def main():
         except (OSError, ValueError, KeyError, TypeError) as error:
             p.exit(2, f'Spot price error: {error}\n')
         return
+    if a.fee_model != 'legacy' and a.fee_quantum is not None:
+        p.error('fee-quantum applies only to the legacy model; direct/non-direct use fixed balance precision')
+    if a.fee_quantum is None:
+        a.fee_quantum = .01
+    for field in ('cash', 'hold', 'latency', 'max_gap', 'fee_quantum', 'max_spread'):
+        if not 0 < getattr(a, field) < float('inf'):
+            p.error(field+' must be finite and positive')
+    if not 0 <= a.threshold <= 1 or not 0 <= a.slippage < 1 or not 0 <= a.fee_coefficient < float('inf'):
+        p.error('Invalid threshold, slippage, or fee coefficient')
+    if a.fee_model != 'legacy' and D(str(a.cash)) % BALANCE_PRECISION[a.fee_model]:
+        p.error('Starting cash must align to the selected balance precision')
     if a.command in ('signals', 'fairvalue'):
         from evaluation import save_report
         levels = a.thresholds if a.command == 'signals' else a.edges
