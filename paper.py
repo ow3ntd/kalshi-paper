@@ -22,8 +22,8 @@ from fees import legacy_fee as fee, single_fill_fee, fee_parameters, BALANCE_PRE
 BASE = 'https://external-api-read.kalshi.com/trade-api/v2'
 D = Decimal
 
-def get(path, **params):
-    url = BASE + path + '?' + urllib.parse.urlencode(params)
+def get(path, _base=BASE, **params):
+    url = _base + path + '?' + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={'User-Agent': 'kalshi-paper-research/0.1'})
     context = ssl.create_default_context()
     # python.org macOS installs may lack their own CA bundle; use system roots.
@@ -195,6 +195,16 @@ class Experiment:
                 'pending_action': self.pending[0] if self.pending else None,
                 'warning': 'Snapshot fills are hypothetical. Clock discontinuities suspend trading for the remainder of the session; observed final settlement remains supported. Unsettled inventory may have unknown value. No settlement fee assumed. Legacy wall-only recordings cannot provide monotonic duration guarantees.'}
 
+def pooled(a):
+    """Recording paths from --files and stopped --batch directories, with batch evidence."""
+    paths, contexts = list(a.files), []
+    for directory in a.batch:
+        from batch import batch_inputs
+        found, context = batch_inputs(directory)
+        paths += found
+        contexts.append(context)
+    return paths, contexts
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='command', required=True)
@@ -234,18 +244,33 @@ def main():
     batch.add_argument('--interval', type=float, default=2)
     batch.add_argument('--retry-seconds', type=float, default=15, help='Discovery retry interval; errors use capped backoff')
     batch.add_argument('--directory', help='New batch directory; generated under recordings/ if omitted')
-    for name in ('run', 'replay', 'evaluate', 'signals'):
+    spot = sub.add_parser('spot', help='Save public Coinbase BTC-USD prices covering the given recordings')
+    spot.add_argument('--files', nargs='+', default=[], help='Recordings to cover')
+    spot.add_argument('--batch', nargs='+', default=[], help='Stopped batch directories to cover')
+    spot.add_argument('--out', required=True, help='New spot price file')
+    spot.add_argument('--lookback', type=int, default=3600, help='Seconds of history before each market opens')
+    for name in ('run', 'replay', 'evaluate', 'signals', 'fairvalue'):
         s = sub.add_parser(name, help='Measure price moves after each book lean against trading costs'
-                           if name == 'signals' else None)
-        if name == 'signals':
+                           if name == 'signals' else 'Test a Bitcoin fair-value model against the order book'
+                           if name == 'fairvalue' else None)
+        if name in ('signals', 'fairvalue'):
             s.add_argument('--files', nargs='+', default=[], help='Recordings to pool')
             s.add_argument('--batch', nargs='+', default=[], help='Stopped batch directories to pool')
             s.add_argument('--horizons', nargs='+', type=float, default=[10, 30, 60, 120],
                            help='Seconds held; settlement is always added')
+            s.add_argument('--min-markets', type=int, default=20, help='Distinct markets needed for a verdict (at least 10)')
+        if name == 'signals':
             s.add_argument('--thresholds', nargs='+', type=float, default=[.3, .6, .8],
                            help='Minimum absolute lean, tested on both sides (replaces --threshold)')
-            s.add_argument('--min-markets', type=int, default=20, help='Distinct markets needed for a verdict (at least 10)')
+            s.add_argument('--only', nargs=3, metavar=('SIDE', 'LEAN', 'HOLD'),
+                           help='Retest one row chosen in advance, such as: no 0.6 settlement. Use only new recordings')
             s.add_argument('--synthetic', action='store_true', help='Label this as a mechanics demo')
+        elif name == 'fairvalue':
+            s.add_argument('--spot', nargs='+', required=True, help='Price files saved by the spot command')
+            s.add_argument('--edges', nargs='+', type=float, default=[.02, .05, .1],
+                           help='Minimum model edge in dollars after entry costs')
+            s.add_argument('--window', type=int, default=1800, help='Seconds of prices used to estimate volatility')
+            s.add_argument('--spot-delay', type=float, default=1, help='Seconds before a spot price counts as known')
         elif name == 'evaluate':
             inputs = s.add_mutually_exclusive_group(required=True)
             inputs.add_argument('--files', nargs='+', help='Recordings to evaluate as a fixed cohort')
@@ -336,34 +361,59 @@ def main():
         p.error('Invalid threshold, slippage, or fee coefficient')
     if a.fee_model != 'legacy' and D(str(a.cash)) % BALANCE_PRECISION[a.fee_model]:
         p.error('Starting cash must align to the selected balance precision')
-    if a.command == 'signals':
+    if a.command in ('spot', 'signals', 'fairvalue') and not a.files and not a.batch:
+        p.error('Give --files, --batch, or both')
+    if a.command == 'spot':
+        from functools import partial
+        import spot as spot_prices
+        if a.lookback < 60:
+            p.error('lookback must be at least 60 seconds')
+        try:
+            paths, _ = pooled(a)
+            spans = [span for span in map(spot_prices.recording_span, paths) if span]
+            if not spans:
+                raise ValueError('No recording states when its market opens and closes')
+            print('Spot prices:', spot_prices.fetch(partial(get, _base=spot_prices.BASE),
+                                                    [(o-a.lookback, c+5) for o, c in spans], a.out))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            p.exit(2, f'Spot price error: {error}\n')
+        return
+    if a.command in ('signals', 'fairvalue'):
         from evaluation import save_report
-        from signals import signal_report, table
-        if not a.files and not a.batch:
-            p.error('Give --files, --batch, or both')
-        if not all(0 < h < float('inf') for h in a.horizons) or not all(0 < t <= 1 for t in a.thresholds):
-            p.error('horizons must be finite and positive; thresholds above 0 and at most 1')
-        if len(set(a.horizons)) < len(a.horizons) or len(set(a.thresholds)) < len(a.thresholds):
-            p.error('horizons and thresholds must not repeat')
+        levels = a.thresholds if a.command == 'signals' else a.edges
+        if not all(0 < h < float('inf') for h in a.horizons) or not all(0 < t <= 1 for t in levels):
+            p.error('horizons must be finite and positive; thresholds and edges above 0 and at most 1')
+        if len(set(a.horizons)) < len(a.horizons) or len(set(levels)) < len(levels):
+            p.error('horizons, thresholds and edges must not repeat')
+        if a.command == 'signals' and a.only:
+            side, lean, hold = a.only
+            try:
+                a.only = (side, float(lean), hold if hold == 'settlement' else float(hold))
+            except ValueError:
+                p.error('--only needs a side, a lean and a hold, such as: no 0.6 settlement')
+            if side not in ('yes', 'no') or a.only[1] not in a.thresholds or a.only[2] not in (*a.horizons, 'settlement'):
+                p.error('--only must name a row that the table would contain')
+        if a.command == 'fairvalue' and (a.window < 60 or not 0 <= a.spot_delay < float('inf')):
+            p.error('window must be at least 60 seconds; spot-delay finite and nonnegative')
         if a.min_markets < 10:
             p.error('min-markets must be at least 10')
         try:
-            report_path = Path(a.report) if a.report else Path('reports')/f'signals-{uuid.uuid4().hex}.json'
+            report_path = Path(a.report) if a.report else Path('reports')/f'{a.command}-{uuid.uuid4().hex}.json'
             if report_path.exists():
                 raise FileExistsError(f'Report already exists: {report_path}')
-            paths, contexts = list(a.files), []
-            if a.batch:
-                from batch import batch_inputs
-                for directory in a.batch:
-                    found, context = batch_inputs(directory)
-                    paths += found
-                    contexts.append(context)
-            result = signal_report(paths, a, contexts)
+            paths, contexts = pooled(a)
+            if a.command == 'signals':
+                from signals import signal_report, table
+                result = signal_report(paths, a, contexts)
+            else:
+                from fairvalue import fair_value_report, overview as table
+                from spot import load
+                result = fair_value_report(paths, a.spot, load(a.spot), a, contexts)
             save_report(result, report_path)
         except (OSError, ValueError, KeyError) as error:
-            p.exit(2, f'Signal test error: {error}\n')
+            p.exit(2, f'{a.command} error: {error}\n')
         print(table(result))
-        print('Signal report:', report_path)
+        print('Report:', report_path)
         return
     if a.command == 'evaluate':
         from evaluation import evaluate, save_report, overview

@@ -158,6 +158,8 @@ Legacy reports without provenance cannot use the comparison command.
 | `research.py` | Replay validation, experiment fingerprints, and result comparison |
 | `evaluation.py` | Complete-session eligibility, no-trade comparison, risk summaries, and cohort provenance |
 | `signals.py` | Price moves after each book lean, compared with costs ([guide](docs/signals.md)) |
+| `spot.py` | Per-second Coinbase BTC-USD prices covering saved recordings |
+| `fairvalue.py` | Bitcoin fair-value model, scored against the order book ([guide](docs/fair-value.md)) |
 | `fees.py` | Public fee metadata inspection and single-fill taker fee rounding |
 | `clocks.py` | Separate elapsed strategy time from calendar lifecycle time |
 | `paper.py` | CLI and baseline strategy orchestration |

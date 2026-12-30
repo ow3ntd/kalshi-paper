@@ -39,3 +39,14 @@ widened for the number of rows, so the 95% confidence covers the whole table.
   earlier part of each market. A position with no bidders is valued at zero, not dropped.
 - Duplicate files are skipped. Two different recordings of one market count as one market.
 - Neighboring markets follow the same Bitcoin price, so true uncertainty is wider than shown.
+
+## Retest one row
+
+After choosing a row, record new markets and test only that row, so its range is not widened for
+rows you no longer care about:
+
+```sh
+python3 paper.py signals --batch recordings/new-batch --only no 0.6 settlement --fee-coefficient 0.07 --fee-model direct
+```
+
+This is only fair on recordings that were not used to choose the row.

@@ -35,6 +35,8 @@ class SignalTape:
         self.lifecycle_elapsed = None
         self.payout = None
         self.times, self.books = [], []
+        self.walls, self.markets = [], []  # Calendar time and latest contract terms per snapshot.
+        self.market = None
         self.skipped = Counter()
 
     def ingest(self, row):
@@ -49,6 +51,7 @@ class SignalTape:
                 raise ValueError('Market event ticker mismatch')
             payout = self.lifecycle.update(row['market'], wall)
             self.lifecycle_elapsed = t
+            self.market = row['market']
             if payout is not None:
                 if self.payout not in (None, payout):
                     raise ValueError('Conflicting settlement; manual reconciliation required')
@@ -70,6 +73,8 @@ class SignalTape:
         else:
             self.times.append(t)
             self.books.append(Book(row['book'], bid, ask))
+            self.walls.append(wall)
+            self.markets.append(self.market)
 
     def at(self, target):
         """First observation at or after target, unless it arrives more than max_gap late."""
@@ -104,16 +109,19 @@ def trade_fee(action, price, args):
                            D(str(args.fee_quantum)))['net_fee']
 
 
-def measure(tape, args, horizons):
-    """Yield (side, |lean|, horizon, move, cost) per signal; count what could not be measured."""
-    slip = D(str(args.slippage))
+def lean_signals(tape, args):
+    """(time, side, strength) for every snapshot whose book leans and whose spread is acceptable."""
     max_spread = D(str(args.max_spread))
-    results, missing = [], []
     for t, seen in zip(tape.times, tape.books):
-        if not seen.imbalance or seen.spread > max_spread:
-            continue
-        side = 'yes' if seen.imbalance > 0 else 'no'
-        lean = abs(seen.imbalance)
+        if seen.imbalance and seen.spread <= max_spread:
+            yield t, 'yes' if seen.imbalance > 0 else 'no', abs(seen.imbalance)
+
+
+def measure(tape, args, horizons, signals):
+    """Return (side, strength, horizon, move, cost) per signal, and what could not be measured."""
+    slip = D(str(args.slippage))
+    results, missing = [], []
+    for t, side, lean in signals:
         entry = tape.at(t+args.latency)
         quote = entry and entry[1].ask(side)
         held = entry and entry[1].bid(side)
@@ -179,6 +187,24 @@ def summarize(by_market, tests, min_markets):
     return cell
 
 
+def tally(ticker, measured, thresholds, cells, gone):
+    """Group one recording's results. Two recordings of one market are one piece of evidence."""
+    results, missing = measured
+    for threshold in thresholds:
+        for side, strength, h, move, cost in results:
+            if strength >= threshold:
+                cells.setdefault((side, threshold, h), {}).setdefault(ticker, []).append((move, cost))
+        for side, strength, h, reason in missing:
+            if strength >= threshold:
+                gone[side, threshold, h, reason] += 1
+
+
+def summary_rows(grid, cells, gone, min_markets, strength='min_lean'):
+    return [{'buy': key[0], strength: key[1], 'hold': key[2],
+             **summarize(cells.get(key, {}), len(grid), min_markets),
+             'unmeasured': {k[3]: v for k, v in gone.items() if k[:3] == key}} for key in grid]
+
+
 def signal_report(paths, args, batches=()):
     horizons = [*args.horizons, SETTLEMENT]
     recordings, seen = [], {}
@@ -208,22 +234,12 @@ def signal_report(paths, args, batches=()):
             record['reason'] = 'no_usable_snapshots'
             continue
         record['used'] = True
-        results, missing = measure(tape, args, horizons)
-        for threshold in args.thresholds:
-            for side, lean, h, move, cost in results:
-                if lean >= threshold:
-                    # Two recordings of one market are one piece of evidence.
-                    cells.setdefault((side, threshold, h), {}).setdefault(ticker, []).append((move, cost))
-            for side, lean, h, reason in missing:
-                if lean >= threshold:
-                    gone[side, threshold, h, reason] += 1
+        tally(ticker, measure(tape, args, horizons, lean_signals(tape, args)), args.thresholds, cells, gone)
     grid = [(s, th, h) for s in SIDES for th in args.thresholds for h in horizons]
-    rows = []
-    for key in grid:
-        side, threshold, h = key
-        rows.append({'buy': side, 'min_lean': threshold, 'hold': h,
-                     **summarize(cells.get(key, {}), len(grid), args.min_markets),
-                     'unmeasured': {k[3]: v for k, v in gone.items() if k[:3] == key}})
+    only = getattr(args, 'only', None)
+    if only:
+        grid = [key for key in grid if key == tuple(only)]
+    rows = summary_rows(grid, cells, gone, args.min_markets)
     data = hashlib.sha256('\n'.join(sorted(seen)).encode()).hexdigest()
     test = {'horizons': horizons, 'thresholds': list(args.thresholds), 'min_markets': args.min_markets,
             'confidence': CONFIDENCE, 'comparisons': len(grid)}
@@ -241,24 +257,22 @@ def signal_report(paths, args, batches=()):
                 'Snapshot fills are hypothetical. Confirm any promising row on new recordings with settings fixed first.']}
 
 
-def table(report):
-    used = [r for r in report['recordings'] if r['used']]
-    p = report['provenance']['parameters']
-    lines = [f"Signal test: {report['dataset_kind']}",
-             f"Recordings: {len(used)} used / {len(report['recordings'])} submitted; "
-             f"{len({r['ticker'] for r in used})} distinct markets",
-             f"Fees: {p['fee_model']} model, coefficient {p['fee_coefficient']}; cents per contract",
-             '',
-             f"{'buy':<4}{'lean':>5}{'hold':>12}{'markets':>9}{'signals':>9}{'move':>8}{'cost':>8}{'net':>8}  {'net range':<18}verdict"]
-    cents = lambda v: '-' if v is None else f'{100*v:+.2f}'
-    for r in report['rows']:
+def cents(value):
+    return '-' if value is None else f'{100*value:+.2f}'
+
+
+def row_lines(rows, strength='min_lean', label='lean'):
+    lines = [f"{'buy':<7}{label:>5}{'hold':>12}{'markets':>9}{'signals':>9}{'move':>8}{'cost':>8}{'net':>8}  {'net range':<18}verdict"]
+    for r in rows:
         hold = r['hold'] if r['hold'] == SETTLEMENT else f"{r['hold']:g}s"
         span = '-' if r['net_low'] is None else f"{cents(r['net_low'])} to {cents(r['net_high'])}"
-        lines.append(f"{r['buy']:<4}{r['min_lean']:>5g}{hold:>12}{r['markets']:>9}{r['signals']:>9}"
+        lines.append(f"{r['buy']:<7}{r[strength]:>5g}{hold:>12}{r['markets']:>9}{r['signals']:>9}"
                      f"{cents(r['mean_move']):>8}{cents(r['mean_cost']):>8}{cents(r['mean_net']):>8}  {span:<18}{r['verdict']}")
-    for r in report['recordings']:
-        if not r['used']:
-            lines.append(f"NOT USED {r['recording']}: {r['reason']}")
+    return lines
+
+
+def closing_lines(report):
+    lines = [f"NOT USED {r['recording']}: {r['reason']}" for r in report['recordings'] if not r['used']]
     winners = [r for r in report['rows'] if r['verdict'] == 'beats costs']
     if winners:
         lines.append(f'{len(winners)} row(s) beat their costs here. Fix the settings, then confirm on new recordings.')
@@ -266,4 +280,15 @@ def table(report):
         lines.append(f"Not enough data: no row has the {report['test']['min_markets']} markets needed for a verdict.")
     else:
         lines.append('No row is shown to beat its costs.')
-    return '\n'.join(lines)
+    return lines
+
+
+def table(report):
+    used = [r for r in report['recordings'] if r['used']]
+    p = report['provenance']['parameters']
+    return '\n'.join([
+        f"Signal test: {report['dataset_kind']}",
+        f"Recordings: {len(used)} used / {len(report['recordings'])} submitted; "
+        f"{len({r['ticker'] for r in used})} distinct markets",
+        f"Fees: {p['fee_model']} model, coefficient {p['fee_coefficient']}; cents per contract",
+        '', *row_lines(report['rows']), *closing_lines(report)])
