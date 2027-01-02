@@ -359,7 +359,11 @@ def main():
             p.error('lookback must be at least 60 seconds')
         try:
             paths, _ = pooled(a)
-            spans = [span for span in map(spot_prices.recording_span, paths) if span]
+            # A batch can list an attempt that stopped before its recording file was created.
+            missing = [path for path in paths if not Path(path).exists()]
+            for path in missing:
+                print('No recording, skipped:', path)
+            spans = [span for span in map(spot_prices.recording_span, (q for q in paths if q not in missing)) if span]
             if not spans:
                 raise ValueError('No recording states when its market opens and closes')
             print('Spot prices:', spot_prices.fetch(partial(get, _base=spot_prices.BASE),

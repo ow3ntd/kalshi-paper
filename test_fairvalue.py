@@ -198,7 +198,8 @@ class SpotCommandTests(unittest.TestCase):
             path.write_text(json.dumps({'type': 'market', 'ticker': 'M', 'market': info})+'\n')
             source = FakeTrades(OPEN-300, 4000)
             fake = lambda path, _base, **params: source(path, **params)
-            command = ['paper.py', 'spot', '--files', str(path), '--out', str(out), '--lookback', '60']
+            command = ['paper.py', 'spot', '--files', str(path), str(Path(tmp)/'never-recorded.jsonl'),
+                       '--out', str(out), '--lookback', '60']
             with mock.patch('paper.get', fake), mock.patch('spot.PAUSE', 0), mock.patch('sys.argv', command), \
                     mock.patch('sys.stdout', io.StringIO()):
                 paper.main()
